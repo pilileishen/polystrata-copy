@@ -140,18 +140,32 @@ jobs:
           $cuobjdump = Join-Path $env:CUDA_PATH 'bin/cuobjdump.exe'
           if (-not (Test-Path $cuobjdump)) { throw "cuobjdump not found: $cuobjdump" }
           $sassPath = Join-Path $env:RUNNER_TEMP 'strata-poly.sass.txt'
-          $sassOutput = & $cuobjdump --dump-sass $exe.FullName 2>&1
+          $sassErrPath = Join-Path $env:RUNNER_TEMP 'cuobjdump.stderr.txt'
+
+          # Do not capture the enormous SASS dump in a PowerShell array/string.
+          # Redirect native stdout/stderr straight to disk, then scan it line by line.
+          & $cuobjdump --dump-sass $exe.FullName 1> $sassPath 2> $sassErrPath
           $cuobjdumpExit = $LASTEXITCODE
-          $sassOutput | Out-File -FilePath $sassPath -Encoding utf8
           if ($cuobjdumpExit -ne 0) {
             Write-Host "cuobjdump exit code: $cuobjdumpExit"
-            Write-Host "cuobjdump diagnostic output:"
-            $sassOutput | ForEach-Object { Write-Host $_ }
+            if (Test-Path $sassErrPath) { Get-Content $sassErrPath -Tail 80 | ForEach-Object { Write-Host $_ } }
             throw 'cuobjdump failed to inspect the built executable.'
           }
-          $sass = Get-Content $sassPath -Raw
-          $dp4a = ([regex]::Matches($sass, 'IDP\.4A\.S8\.S8')).Count
-          $imma = ([regex]::Matches($sass, 'IMMA\.8816\.S8\.S8')).Count
+
+          $sassBytes = (Get-Item $sassPath).Length
+          Write-Host ("SASS dump size: {0:N1} MiB" -f ($sassBytes / 1MB))
+          [long]$dp4a = 0
+          [long]$imma = 0
+          $reader = [System.IO.StreamReader]::new($sassPath)
+          try {
+            while ($null -ne ($line = $reader.ReadLine())) {
+              if ($line.Contains('IDP.4A.S8.S8')) { $dp4a++ }
+              if ($line.Contains('IMMA.8816.S8.S8')) { $imma++ }
+            }
+          }
+          finally {
+            $reader.Dispose()
+          }
           Write-Host "SASS instruction counts (whole binary): DP4A=$dp4a IMMA=$imma"
           if ($dp4a -le 0) { throw 'No DP4A instruction found in the built executable.' }
 
