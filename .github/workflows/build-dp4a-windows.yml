@@ -32,11 +32,45 @@ jobs:
           fetch-depth: 1
 
       - name: Install CUDA Toolkit 13.0
-        uses: Jimver/cuda-toolkit@v0.2.36
-        with:
-          cuda: '13.0.0'
-          method: network
-          sub-packages: '["nvcc","visual_studio_integration","cudart","cudart_dev","cublas","cublas_dev","cuobjdump"]'
+        id: cuda-toolkit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '13.0.0'
+          $short = '13.0'
+          $installer = Join-Path $env:RUNNER_TEMP "cuda-${version}-windows-network.exe"
+          $url = "https://developer.download.nvidia.com/compute/cuda/$version/network_installers/cuda_${version}_windows_network.exe"
+
+          Write-Host "Downloading the small NVIDIA CUDA $version network installer..."
+          Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+          if (-not (Test-Path $installer)) { throw 'CUDA network installer download failed.' }
+          Write-Host ("Installer size: {0:N1} MB" -f ((Get-Item $installer).Length / 1MB))
+
+          # Run the NVIDIA installer directly. The cuda-toolkit GitHub Action wrapper
+          # exits with 0xE0E00019 on hosted Windows runners; direct Start-Process
+          # invocation is the documented community workaround for that wrapper failure.
+          $packages = "nvcc_$short cudart_$short cudart_dev_$short cublas_$short cublas_dev_$short cuobjdump_$short"
+          $proc = Start-Process -FilePath $installer -ArgumentList "-s $packages" -Wait -PassThru -NoNewWindow
+          Write-Host "NVIDIA CUDA installer exit code: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) {
+            Write-Host 'Recent NVIDIA installer logs:'
+            Get-ChildItem $env:TEMP -Recurse -File -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match 'cuda|nvidia' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-20) } |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 12 FullName,Length,LastWriteTime |
+              Format-Table -AutoSize | Out-String | Write-Host
+            throw "NVIDIA CUDA $version installation failed with exit code $($proc.ExitCode)."
+          }
+
+          $cudaPath = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$short"
+          foreach ($tool in @('bin/nvcc.exe','bin/cuobjdump.exe','bin/cudart64_13.dll','bin/cublas64_13.dll')) {
+            $candidate = Join-Path $cudaPath $tool
+            if (-not (Test-Path $candidate)) { throw "CUDA installation is incomplete; missing $candidate" }
+          }
+          "CUDA_PATH=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "$cudaPath\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          Write-Host "CUDA_PATH=$cudaPath"
+          & (Join-Path $cudaPath 'bin/nvcc.exe') --version
+          if ($LASTEXITCODE -ne 0) { throw 'nvcc validation failed.' }
 
       - name: Apply and verify GTX 16-series DP4A patch
         shell: pwsh
