@@ -33,7 +33,7 @@ jobs:
         with:
           cuda: '13.0.0'
           method: local
-          sub-packages: '["nvcc","visual_studio_integration","cudart","cudart_dev","cublas","cublas_dev"]'
+          sub-packages: '["nvcc","visual_studio_integration","cudart","cudart_dev","cublas","cublas_dev","cuobjdump"]'
 
       - name: Apply and verify GTX 16-series DP4A patch
         shell: pwsh
@@ -51,14 +51,7 @@ jobs:
         shell: pwsh
         run: |
           $ggml = (Resolve-Path 'polystrata/engine/third_party/strata-llama').Path
-          cmake -S polystrata/engine -B build -G "Visual Studio 17 2022" -A x64 `
-            -DCMAKE_BUILD_TYPE=Release `
-            -DCMAKE_CUDA_ARCHITECTURES=75 `
-            -DSTRATA_ENABLE_CUDA=ON `
-            -DSTRATA_BUILD_TESTS=OFF `
-            -DSTRATA_POLY_MMQ=ON `
-            -DSTRATA_GGML_DIR="$ggml" `
-            -DSTRATA_PORTABLE=OFF
+          cmake -S polystrata/engine -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75 -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_POLY_MMQ=ON "-DSTRATA_GGML_DIR=$ggml" -DSTRATA_PORTABLE=OFF
           if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
 
       - name: Build strata-poly
@@ -89,53 +82,23 @@ jobs:
           Copy-Item $exe.FullName (Join-Path $out 'strata-poly.exe')
           Copy-Item 'experiment/patches/turing-dp4a.patch' (Join-Path $out 'turing-dp4a.patch')
 
-          # Bundle CUDA runtime DLLs referenced directly or transitively by the executable.
-          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          # Copy CUDA runtime DLLs directly referenced by the engine.
+          $vswhere = Join-Path \${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) { throw 'Could not locate Visual Studio 2022.' }
           $msvcRoot = Join-Path $vsPath 'VC/Tools/MSVC'
-          $dumpbin = Get-ChildItem $msvcRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
-          $dumpbin = Join-Path $dumpbin.FullName 'bin/Hostx64/x64/dumpbin.exe'
+          $msvc = Get-ChildItem $msvcRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          $dumpbin = Join-Path $msvc.FullName 'bin/Hostx64/x64/dumpbin.exe'
           if (-not (Test-Path $dumpbin)) { throw 'MSVC dumpbin.exe not found.' }
-
-          $queue = [System.Collections.Generic.Queue[string]]::new()
-          $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-          $queue.Enqueue((Join-Path $out 'strata-poly.exe'))
-          while ($queue.Count -gt 0) {
-            $current = $queue.Dequeue()
-            if (-not $seen.Add($current)) { continue }
-            $deps = & $dumpbin /nologo /dependents $current
-            foreach ($line in $deps) {
-              if ($line -match '^\\s+([A-Za-z0-9_.-]+\\.dll)\\s*          @"
-          PolyStrata DP4A experiment
-          Upstream source: simplexai-labs/PolyStrata
-          Upstream commit: 1d358f5cc985e559ff9ec0517c23836cb659e4a5 (v0.2.20-poly.18)
-          Target: Windows x64, CUDA 13.0, SM75 (GTX 16-series without Tensor Cores)
-          Build: Release; STRATA_ENABLE_CUDA=ON; STRATA_POLY_MMQ=ON; STRATA_BUILD_TESTS=OFF
-          Patch: patches/turing-dp4a.patch
-          Whole-binary SASS counts: IDP.4A.S8.S8=$dp4a; IMMA.8816.S8.S8=$imma
-          Note: IMMA may remain in unrelated kernels; the count above is not restricted to MMQ kernels.
-          This executable is intended for the GTX 1660 Ti / TU116 no-Tensor-Core target.
-          Do not use this build as a general SM75 binary for RTX 20-series GPUs.
-          "@ | Set-Content -Path (Join-Path $out 'BUILD_INFO.txt') -Encoding utf8
-
-      - name: Upload engine artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: strata-poly-dp4a-sm75-windows-cuda13
-          path: artifact/*
-          if-no-files-found: error
-          retention-days: 7
-) {
-                $name = $Matches[1]
-                $candidate = Join-Path $env:CUDA_PATH "bin/$name"
-                if (Test-Path $candidate) {
-                  $dest = Join-Path $out $name
-                  if (-not (Test-Path $dest)) { Copy-Item $candidate $dest }
-                  $queue.Enqueue($dest)
-                }
-              }
+          $deps = & $dumpbin /nologo /dependents $exe.FullName
+          foreach ($line in $deps) {
+            if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') {
+              $name = $Matches[1]
+              $candidate = Join-Path $env:CUDA_PATH "bin\$name"
+              if (Test-Path $candidate) { Copy-Item $candidate (Join-Path $out $name) -Force }
             }
           }
+
           @"
           PolyStrata DP4A experiment
           Upstream source: simplexai-labs/PolyStrata
