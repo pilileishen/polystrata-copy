@@ -50,7 +50,7 @@ jobs:
           # Run the NVIDIA installer directly. The cuda-toolkit GitHub Action wrapper
           # exits with 0xE0E00019 on hosted Windows runners; direct Start-Process
           # invocation is the documented community workaround for that wrapper failure.
-          $packages = "nvcc_$short crt_$short nvvm_$short visual_studio_integration_$short cudart_$short cublas_$short cublas_dev_$short cuobjdump_$short"
+          $packages = "nvcc_$short crt_$short nvvm_$short visual_studio_integration_$short cudart_$short cublas_$short cublas_dev_$short cuobjdump_$short nvdisasm_$short"
           $proc = Start-Process -FilePath $installer -ArgumentList "-s $packages" -Wait -PassThru -NoNewWindow
           Write-Host "NVIDIA CUDA installer exit code: $($proc.ExitCode)"
           if ($proc.ExitCode -ne 0) {
@@ -140,8 +140,15 @@ jobs:
           $cuobjdump = Join-Path $env:CUDA_PATH 'bin/cuobjdump.exe'
           if (-not (Test-Path $cuobjdump)) { throw "cuobjdump not found: $cuobjdump" }
           $sassPath = Join-Path $env:RUNNER_TEMP 'strata-poly.sass.txt'
-          & $cuobjdump --dump-sass $exe.FullName 2>&1 | Out-File -FilePath $sassPath -Encoding utf8
-          if ($LASTEXITCODE -ne 0) { throw 'cuobjdump failed to inspect the built executable.' }
+          $sassOutput = & $cuobjdump --dump-sass $exe.FullName 2>&1
+          $cuobjdumpExit = $LASTEXITCODE
+          $sassOutput | Out-File -FilePath $sassPath -Encoding utf8
+          if ($cuobjdumpExit -ne 0) {
+            Write-Host "cuobjdump exit code: $cuobjdumpExit"
+            Write-Host "cuobjdump diagnostic output:"
+            $sassOutput | ForEach-Object { Write-Host $_ }
+            throw 'cuobjdump failed to inspect the built executable.'
+          }
           $sass = Get-Content $sassPath -Raw
           $dp4a = ([regex]::Matches($sass, 'IDP\.4A\.S8\.S8')).Count
           $imma = ([regex]::Matches($sass, 'IMMA\.8816\.S8\.S8')).Count
