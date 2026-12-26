@@ -62,14 +62,23 @@ jobs:
           }
 
           $cudaPath = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$short"
-          foreach ($tool in @('bin/nvcc.exe','bin/cuobjdump.exe','bin/cudart64_13.dll','bin/cublas64_13.dll')) {
-            $candidate = Join-Path $cudaPath $tool
-            if (-not (Test-Path $candidate)) { throw "CUDA installation is incomplete; missing $candidate" }
+          $nvcc = Join-Path $cudaPath 'bin/nvcc.exe'
+          $cuobjdump = Join-Path $cudaPath 'bin/cuobjdump.exe'
+          if (-not (Test-Path $nvcc)) { throw "CUDA compiler missing: $nvcc" }
+          if (-not (Test-Path $cuobjdump)) { throw "cuobjdump missing: $cuobjdump" }
+          # CUDA 13 Windows packages may place runtime DLLs in bin\\x64 rather than bin.
+          $runtimeDirs = @((Join-Path $cudaPath 'bin'), (Join-Path $cudaPath 'bin/x64'))
+          foreach ($dll in @('cudart64_13.dll','cublas64_13.dll')) {
+            $found = $false
+            foreach ($dir in $runtimeDirs) {
+              if (Test-Path (Join-Path $dir $dll)) { $found = $true; break }
+            }
+            if (-not $found) { throw "CUDA runtime DLL missing from bin or bin/x64: $dll" }
           }
           "CUDA_PATH=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "$cudaPath\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          foreach ($dir in $runtimeDirs) { $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
           Write-Host "CUDA_PATH=$cudaPath"
-          & (Join-Path $cudaPath 'bin/nvcc.exe') --version
+          & $nvcc --version
           if ($LASTEXITCODE -ne 0) { throw 'nvcc validation failed.' }
 
       - name: Apply and verify GTX 16-series DP4A patch
@@ -131,8 +140,9 @@ jobs:
           foreach ($line in $deps) {
             if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') {
               $name = $Matches[1]
-              $candidate = Join-Path $env:CUDA_PATH "bin\$name"
-              if (Test-Path $candidate) { Copy-Item $candidate (Join-Path $out $name) -Force }
+              $candidate = @((Join-Path $env:CUDA_PATH "bin\$name"), (Join-Path $env:CUDA_PATH "bin\x64\$name")) |
+                Where-Object { Test-Path $_ } | Select-Object -First 1
+              if ($candidate) { Copy-Item $candidate (Join-Path $out $name) -Force }
             }
           }
 
