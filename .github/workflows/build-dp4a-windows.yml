@@ -85,14 +85,36 @@ jobs:
       - name: Apply and verify GTX 16-series DP4A patch
         shell: pwsh
         run: |
-          $patch = Join-Path $env:GITHUB_WORKSPACE 'experiment/patches/turing-dp4a.patch'
-          git -C polystrata apply --check $patch
-          if ($LASTEXITCODE -ne 0) { throw 'DP4A patch does not apply cleanly to the pinned source.' }
-          git -C polystrata apply $patch
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to apply DP4A patch.' }
+          $mmq = 'polystrata/engine/third_party/strata-llama/ggml/src/ggml-cuda/mmq.cuh'
+          $lines = [System.Collections.Generic.List[string]]::new()
+          (Get-Content -Path $mmq).ForEach({ $lines.Add($_) })
+
+          $include = '#include "common.cuh"'
+          $includeMatches = @($lines | Where-Object { $_ -ceq $include }).Count
+          if ($includeMatches -ne 1) { throw "Expected one common.cuh include, found $includeMatches." }
+          $includeIndex = $lines.IndexOf($include)
+          $lines.InsertRange($includeIndex + 1, [string[]]@(
+            '// LOCAL EXPERIMENT (#340, GTX 1660 Ti / TU116, sm_75, no tensor cores): compile the MMQ kernels dp4a path',
+            '// instead of the emulated IMMA one. RTX 20-series is also sm_75 and has tensor cores; do not use there.',
+            '// The host side agrees in use_mma_data_layout(const int cc) below.',
+            '#undef TURING_MMA_AVAILABLE'
+          ))
+
+          $oldGate = '        if (amd_mfma_available(cc) || amd_wmma_available(cc) || turing_mma_available(cc)) {'
+          $gateMatches = @($lines | Where-Object { $_ -ceq $oldGate }).Count
+          if ($gateMatches -ne 1) { throw "Expected one Turing MMA host gate, found $gateMatches." }
+          $gateIndex = $lines.IndexOf($oldGate)
+          $lines[$gateIndex] = '        // LOCAL EXPERIMENT (#340): NVIDIA uses DP4A in this build; AMD gates remain unchanged.'
+          $lines.Insert($gateIndex + 1, '        if (amd_mfma_available(cc) || amd_wmma_available(cc)) {')
+
+          Set-Content -Path $mmq -Value $lines -Encoding utf8NoBOM
           git -C polystrata diff --check
           if ($LASTEXITCODE -ne 0) { throw 'Patched source has whitespace errors.' }
-          git -C polystrata diff -- engine/third_party/strata-llama/ggml/src/ggml-cuda/mmq.cuh
+          $generatedPatch = Join-Path $env:RUNNER_TEMP 'turing-dp4a-applied.patch'
+          git -C polystrata diff --output=$generatedPatch -- engine/third_party/strata-llama/ggml/src/ggml-cuda/mmq.cuh
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $generatedPatch)) { throw 'Could not generate the applied DP4A diff.' }
+          Write-Host "Applied DP4A source patch:"
+          Get-Content $generatedPatch
 
       - name: Configure SM75 MMQ build
         shell: pwsh
@@ -127,7 +149,7 @@ jobs:
           $out = Join-Path $env:GITHUB_WORKSPACE 'artifact'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           Copy-Item $exe.FullName (Join-Path $out 'strata-poly.exe')
-          Copy-Item 'experiment/patches/turing-dp4a.patch' (Join-Path $out 'turing-dp4a.patch')
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'turing-dp4a-applied.patch') (Join-Path $out 'turing-dp4a.patch')
 
           # Copy CUDA runtime DLLs directly referenced by the engine.
           $vswhere = Join-Path 'C:\Program Files (x86)' 'Microsoft Visual Studio/Installer/vswhere.exe'
