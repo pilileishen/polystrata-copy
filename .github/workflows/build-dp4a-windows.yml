@@ -5,6 +5,7 @@ on:
   push:
     paths:
       - '.github/workflows/build-dp4a-windows.yml'
+      - 'patches/turing-dp4a.patch'
 
 permissions:
   contents: read
