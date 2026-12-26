@@ -2,6 +2,9 @@ name: Build DP4A SM75 Windows engine
 
 on:
   workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-dp4a-windows.yml'
 
 permissions:
   contents: read
