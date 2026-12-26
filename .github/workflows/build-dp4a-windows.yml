@@ -77,6 +77,8 @@ jobs:
             if (-not $found) { throw "CUDA runtime DLL missing from bin or bin/x64: $dll" }
           }
           "CUDA_PATH=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CUDA_PATH_V13_0=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CudaToolkitDir=$cudaPath\" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           foreach ($dir in $runtimeDirs) { $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
           Write-Host "CUDA_PATH=$cudaPath"
           & $nvcc --version
