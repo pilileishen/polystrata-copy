@@ -1,0 +1,121 @@
+name: Build DP4A SM75 Windows engine
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dp4a-sm75-windows-build
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout experiment recipe
+        uses: actions/checkout@v4
+        with:
+          path: experiment
+
+      - name: Checkout pinned PolyStrata release source
+        uses: actions/checkout@v4
+        with:
+          repository: simplexai-labs/PolyStrata
+          ref: 1d358f5cc985e559ff9ec0517c23836cb659e4a5
+          path: polystrata
+          fetch-depth: 1
+
+      - name: Install CUDA Toolkit 13.0
+        uses: Jimver/cuda-toolkit@v0.2.36
+        with:
+          cuda: '13.0.0'
+          method: local
+          sub-packages: '["nvcc","visual_studio_integration","cudart","cudart_dev","cublas","cublas_dev","cuobjdump"]'
+
+      - name: Apply and verify GTX 16-series DP4A patch
+        shell: pwsh
+        run: |
+          $patch = Join-Path $env:GITHUB_WORKSPACE 'experiment/patches/turing-dp4a.patch'
+          git -C polystrata apply --check $patch
+          if ($LASTEXITCODE -ne 0) { throw 'DP4A patch does not apply cleanly to the pinned source.' }
+          git -C polystrata apply $patch
+          if ($LASTEXITCODE -ne 0) { throw 'Failed to apply DP4A patch.' }
+          git -C polystrata diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Patched source has whitespace errors.' }
+          git -C polystrata diff -- engine/third_party/strata-llama/ggml/src/ggml-cuda/mmq.cuh
+
+      - name: Configure SM75 MMQ build
+        shell: pwsh
+        run: |
+          $ggml = (Resolve-Path 'polystrata/engine/third_party/strata-llama').Path
+          cmake -S polystrata/engine -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75 -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_POLY_MMQ=ON "-DSTRATA_GGML_DIR=$ggml" -DSTRATA_PORTABLE=OFF
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
+
+      - name: Build strata-poly
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target strata-poly --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'strata-poly build failed.' }
+
+      - name: Verify DP4A machine code and stage artifact
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build -Filter 'strata-poly.exe' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'strata-poly.exe was not produced.' }
+
+          $cuobjdump = Join-Path $env:CUDA_PATH 'bin/cuobjdump.exe'
+          if (-not (Test-Path $cuobjdump)) { throw "cuobjdump not found: $cuobjdump" }
+          $sassPath = Join-Path $env:RUNNER_TEMP 'strata-poly.sass.txt'
+          & $cuobjdump --dump-sass $exe.FullName 2>&1 | Out-File -FilePath $sassPath -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw 'cuobjdump failed to inspect the built executable.' }
+          $sass = Get-Content $sassPath -Raw
+          $dp4a = ([regex]::Matches($sass, 'IDP\.4A\.S8\.S8')).Count
+          $imma = ([regex]::Matches($sass, 'IMMA\.8816\.S8\.S8')).Count
+          Write-Host "SASS instruction counts (whole binary): DP4A=$dp4a IMMA=$imma"
+          if ($dp4a -le 0) { throw 'No DP4A instruction found in the built executable.' }
+
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifact'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item $exe.FullName (Join-Path $out 'strata-poly.exe')
+          Copy-Item 'experiment/patches/turing-dp4a.patch' (Join-Path $out 'turing-dp4a.patch')
+
+          # Copy CUDA runtime DLLs directly referenced by the engine.
+          $vswhere = Join-Path 'C:\Program Files (x86)' 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) { throw 'Could not locate Visual Studio 2022.' }
+          $msvcRoot = Join-Path $vsPath 'VC/Tools/MSVC'
+          $msvc = Get-ChildItem $msvcRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          $dumpbin = Join-Path $msvc.FullName 'bin/Hostx64/x64/dumpbin.exe'
+          if (-not (Test-Path $dumpbin)) { throw 'MSVC dumpbin.exe not found.' }
+          $deps = & $dumpbin /nologo /dependents $exe.FullName
+          foreach ($line in $deps) {
+            if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') {
+              $name = $Matches[1]
+              $candidate = Join-Path $env:CUDA_PATH "bin\$name"
+              if (Test-Path $candidate) { Copy-Item $candidate (Join-Path $out $name) -Force }
+            }
+          }
+
+          @"
+          PolyStrata DP4A experiment
+          Upstream source: simplexai-labs/PolyStrata
+          Upstream commit: 1d358f5cc985e559ff9ec0517c23836cb659e4a5 (v0.2.20-poly.18)
+          Target: Windows x64, CUDA 13.0, SM75 (GTX 16-series without Tensor Cores)
+          Build: Release; STRATA_ENABLE_CUDA=ON; STRATA_POLY_MMQ=ON; STRATA_BUILD_TESTS=OFF
+          Patch: patches/turing-dp4a.patch
+          Whole-binary SASS counts: IDP.4A.S8.S8=$dp4a; IMMA.8816.S8.S8=$imma
+          Note: IMMA may remain in unrelated kernels; the count above is not restricted to MMQ kernels.
+          This executable is intended for the GTX 1660 Ti / TU116 no-Tensor-Core target.
+          Do not use this build as a general SM75 binary for RTX 20-series GPUs.
+          "@ | Set-Content -Path (Join-Path $out 'BUILD_INFO.txt') -Encoding utf8
+
+      - name: Upload engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-poly-dp4a-sm75-windows-cuda13
+          path: artifact/*
+          if-no-files-found: error
+          retention-days: 7
