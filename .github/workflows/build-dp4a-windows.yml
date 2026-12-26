@@ -32,7 +32,7 @@ jobs:
         uses: Jimver/cuda-toolkit@v0.2.36
         with:
           cuda: '13.0.0'
-          method: local
+          method: network
           sub-packages: '["nvcc","visual_studio_integration","cudart","cudart_dev","cublas","cublas_dev","cuobjdump"]'
 
       - name: Apply and verify GTX 16-series DP4A patch
