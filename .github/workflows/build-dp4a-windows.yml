@@ -83,7 +83,7 @@ jobs:
           Copy-Item 'experiment/patches/turing-dp4a.patch' (Join-Path $out 'turing-dp4a.patch')
 
           # Copy CUDA runtime DLLs directly referenced by the engine.
-          $vswhere = Join-Path \${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vswhere = Join-Path 'C:\Program Files (x86)' 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if ($LASTEXITCODE -ne 0 -or -not $vsPath) { throw 'Could not locate Visual Studio 2022.' }
           $msvcRoot = Join-Path $vsPath 'VC/Tools/MSVC'
