@@ -131,6 +131,7 @@ jobs:
         run: |
           $script = @'
           from pathlib import Path
+          import re
 
           def function_end(text, marker):
               start = text.index(marker)
@@ -177,20 +178,29 @@ jobs:
               raise RuntimeError("Reference kernel does not contain expected VEC_V implementation.")
           src = src[:old_start] + kernel + src[old_end:]
 
-          old_dispatch = """            if (is_q8)
-                          q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>( """
-          # Match the actual source without depending on trailing whitespace.
-          needle = """            if (is_q8)
-                q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
-          replacement = """            if (is_q8 && dim == 256)
-                q4_qsa_attend_batch_kernel<true, 8, true, true><<<blocks, 256, 0, cs(stream)>>>(
-                    q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,
-                    out, dim, n_head, n_kv, scale, ring);
-            else if (is_q8)
-                q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
-          if src.count(needle) != 1:
-              raise RuntimeError("Could not uniquely locate Q8/G8 dispatch site.")
-          src = src.replace(needle, replacement, 1)
+          # Locate the Q8/G8 dispatch by syntax, not exact indentation or line endings.
+          pattern = re.compile(
+              r"(?m)^(?P<indent>[ \\t]*)if\\s*\\(\\s*is_q8\\s*\\)\\s*\\n"
+              r"(?P<callindent>[ \\t]*)q4_qsa_attend_batch_kernel<true,\\s*8,\\s*true>"
+              r"(?P<launch><<<blocks,\\s*256,\\s*0,\\s*cs\\(stream\\)>>>\\()"
+          )
+          replacement = (
+              r"\\g<indent>if (is_q8 && dim == 256)\\n"
+              r"\\g<callindent>q4_qsa_attend_batch_kernel<true, 8, true, true>\\g<launch>\\n"
+              r"\\g<callindent>    q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,\\n"
+              r"\\g<callindent>    out, dim, n_head, n_kv, scale, ring);\\n"
+              r"\\g<indent>else if (is_q8)\\n"
+              r"\\g<callindent>q4_qsa_attend_batch_kernel<true, 8, true>\\g<launch>"
+          )
+          src, dispatch_count = pattern.subn(lambda m: replacement.replace(
+              r"\\g<indent>", m.group("indent")).replace(
+              r"\\g<callindent>", m.group("callindent")).replace(
+              r"\\g<launch>", m.group("launch")), src, count=1)
+          if dispatch_count != 1:
+              raise RuntimeError(
+                  "Could not uniquely locate Q8/G8 dispatch site; "
+                  "found %d candidates." % dispatch_count
+              )
           if "q4_qsa_attend_batch_kernel<true, 8, true, true>" not in src:
               raise RuntimeError("VEC_V dispatch was not installed.")
           target.write_text(src, encoding="utf-8")
