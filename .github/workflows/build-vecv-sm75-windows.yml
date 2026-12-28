@@ -159,7 +159,7 @@ jobs:
                       if ch == "*" and nxt == "/":
                           state = "code"; i += 2; continue
                   elif state == "string":
-                      if ch == "\\\\": i += 2; continue
+                      if ch == "\\": i += 2; continue
                       if ch == quote: state = "code"
                   i += 1
               raise RuntimeError("Unbalanced braces while extracting kernel: " + marker)
@@ -181,13 +181,13 @@ jobs:
                           q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>( """
           # Match the actual source without depending on trailing whitespace.
           needle = """            if (is_q8)
-                          q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
+                q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
           replacement = """            if (is_q8 && dim == 256)
                           q4_qsa_attend_batch_kernel<true, 8, true, true><<<blocks, 256, 0, cs(stream)>>>(
                           q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,
                           out, dim, n_head, n_kv, scale, ring);
                       else if (is_q8)
-                          q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
+                q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
           if src.count(needle) != 1:
               raise RuntimeError("Could not uniquely locate Q8/G8 dispatch site.")
           src = src.replace(needle, replacement, 1)
