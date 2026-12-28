@@ -13,7 +13,7 @@ permissions:
 
 concurrency:
   group: dp4a-vecv-sm75-windows-build
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -183,10 +183,10 @@ jobs:
           needle = """            if (is_q8)
                 q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
           replacement = """            if (is_q8 && dim == 256)
-                          q4_qsa_attend_batch_kernel<true, 8, true, true><<<blocks, 256, 0, cs(stream)>>>(
-                          q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,
-                          out, dim, n_head, n_kv, scale, ring);
-                      else if (is_q8)
+                q4_qsa_attend_batch_kernel<true, 8, true, true><<<blocks, 256, 0, cs(stream)>>>(
+                    q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,
+                    out, dim, n_head, n_kv, scale, ring);
+            else if (is_q8)
                 q4_qsa_attend_batch_kernel<true, 8, true><<<blocks, 256, 0, cs(stream)>>>("""
           if src.count(needle) != 1:
               raise RuntimeError("Could not uniquely locate Q8/G8 dispatch site.")
