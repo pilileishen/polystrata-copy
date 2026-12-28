@@ -180,18 +180,18 @@ jobs:
 
           # Locate the Q8/G8 dispatch by syntax, independent of indentation.
           pattern = re.compile(
-              r"(?m)^([ \\t]*)if \\(is_q8\\)\\r?\\n"
-              r"([ \\t]*)q4_qsa_attend_batch_kernel<true,\\s*8,\\s*true><<<blocks,\\s*256,\\s*0,\\s*cs\\(stream\\)>>>\\("
+              r"(?m)^([ \t]*)if \(is_q8\)\r?\n"
+              r"([ \t]*)q4_qsa_attend_batch_kernel<true,\s*8,\s*true><<<blocks,\s*256,\s*0,\s*cs\(stream\)>>>\("
           )
           def install_vecv_dispatch(match):
               indent, callindent = match.group(1), match.group(2)
               launch = "<<<blocks, 256, 0, cs(stream)>>>("
               return (
-                  f"{indent}if (is_q8 && dim == 256)\\n"
-                  f"{callindent}q4_qsa_attend_batch_kernel<true, 8, true, true>{launch}\\n"
-                  f"{callindent}    q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,\\n"
-                  f"{callindent}    out, dim, n_head, n_kv, scale, ring);\\n"
-                  f"{indent}else if (is_q8)\\n"
+                  f"{indent}if (is_q8 && dim == 256)\n"
+                  f"{callindent}q4_qsa_attend_batch_kernel<true, 8, true, true>{launch}\n"
+                  f"{callindent}    q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,\n"
+                  f"{callindent}    out, dim, n_head, n_kv, scale, ring);\n"
+                  f"{indent}else if (is_q8)\n"
                   f"{callindent}q4_qsa_attend_batch_kernel<true, 8, true>{launch}"
               )
           src, dispatch_count = pattern.subn(install_vecv_dispatch, src, count=1)
