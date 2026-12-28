@@ -1,4 +1,4 @@
-name: Build DP4A + VEC_V QSA SM75 Windows engine
+name: Build DP4A + QSA 2+3 SM75 Windows engine
 
 on:
   workflow_dispatch:
@@ -126,7 +126,7 @@ jobs:
           Write-Host "Applied DP4A source patch:"
           Get-Content $generatedPatch
 
-      - name: Apply VEC_V QSA Batch kernel
+      - name: Apply author QSA layout + VEC_V (2+3)
         shell: pwsh
         run: |
           $script = @'
@@ -202,7 +202,7 @@ jobs:
           if "q4_qsa_attend_batch_kernel<true, 8, true, true>" not in src:
               raise RuntimeError("VEC_V dispatch was not installed.")
           target.write_text(src, encoding="utf-8")
-          print("Installed VEC_V kernel from pinned third-party commit.")
+          print("Installed author's complete QSA Batch kernel (layout optimization #2 + VEC_V optimization #3) from pinned third-party commit.")
           print("Dispatch condition: Q8 KV + G8 + dim == 256.")
           '@
           $scriptPath = Join-Path $env:RUNNER_TEMP 'apply-vecv.py'
@@ -289,13 +289,13 @@ jobs:
           }
 
           @"
-          PolyStrata DP4A + VEC_V QSA experiment
+          PolyStrata DP4A + QSA optimizations 2+3 experiment
           Upstream source: simplexai-labs/PolyStrata
           Upstream commit: 1d358f5cc985e559ff9ec0517c23836cb659e4a5 (v0.2.20-poly.18)
           Target: Windows x64, CUDA 13.0, SM75 (GTX 16-series without Tensor Cores)
           Build: Release; STRATA_ENABLE_CUDA=ON; STRATA_POLY_MMQ=ON; STRATA_BUILD_TESTS=OFF
-          Patches: patches/turing-dp4a.patch; VEC_V kernel from tyoung515-svg/InsanelyBiasedRusty_Strata@d0d6d1bd57e2fcbf0b92c0ef0d1c5899a8c8ec47
-          QSA dispatch: Q8 KV, G8=8, dim=256 uses VEC_V; other shapes retain standard kernels.
+          Patches: patches/turing-dp4a.patch; complete author QSA Batch kernel (optimization #2 layout + optimization #3 VEC_V) from tyoung515-svg/InsanelyBiasedRusty_Strata@d0d6d1bd57e2fcbf0b92c0ef0d1c5899a8c8ec47
+          QSA dispatch: author's full QSA Batch kernel replaces the official Batch kernel (optimization #2 layout); Q8 KV, G8=8, dim=256 enables VEC_V (optimization #3); other shapes use the imported kernel with VEC_V disabled.
           Kernel launch bounds: __launch_bounds__(256, 2)
           CUDA ptxas verbose resource reporting enabled.
           Whole-binary SASS counts: IDP.4A.S8.S8=$dp4a; IMMA.8816.S8.S8=$imma
@@ -307,7 +307,7 @@ jobs:
       - name: Upload engine artifact
         uses: actions/upload-artifact@v4
         with:
-          name: strata-poly-dp4a-vecv-sm75-windows-cuda13
+          name: strata-poly-dp4a-2+3-sm75-windows-cuda13
           path: artifact/*
           if-no-files-found: error
           retention-days: 7
