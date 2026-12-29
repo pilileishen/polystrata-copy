@@ -23,9 +23,9 @@ replace_once(
 
 replace_once(
     "polystrata/engine/src/poly/main.cpp",
-    '                 "  --basinkv-qsa          pick BasinKV\\'s blocks with the model\\'s own QSA indexer instead of the quest /\\n"\n'
+    '                 "  --basinkv-qsa          pick BasinKV\'s blocks with the model\'s own QSA indexer instead of the quest /\\n"\n'
     '                 "                         sphere index (qwen4exp; keeps trunk indexers resident; eager decode, no CUDA graph)\\n"\n',
-    '                 "  --basinkv-qsa          pick BasinKV\\'s blocks with the model\\'s own QSA indexer instead of the quest /\\n"\n'
+    '                 "  --basinkv-qsa          pick BasinKV\'s blocks with the model\'s own QSA indexer instead of the quest /\\n"\n'
     '                 "                         sphere index (qwen4exp; keeps trunk indexers resident; eager decode, no CUDA graph)\\n"\n'
     '                 "  --basinkv-qsa-prefill-only  use QSA-sparse selection during prompt Prefill only; Decode uses Quest\\n"\n'
     '                 "                              and remains eligible for CUDA Graph (Qwen4; implies --basinkv --basinkv-qsa)\\n"\n',
