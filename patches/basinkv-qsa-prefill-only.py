@@ -121,7 +121,7 @@ fn = source[fn_start:fn_end]
 old_sel = "    const bool use_qsa_sel = layer_uses_basinkv_qsa(il) && has_idx_pool(S) && basin_qsa_buf_ != nullptr;\n"
 new_sel = (
     "    const bool use_qsa_sel = layer_uses_basinkv_qsa(il) && has_idx_pool(S) && basin_qsa_buf_ != nullptr;\n"
-    "    const bool qsa_prefill_phase = !graph_cap && !in_step_ && !windowed_ && !in_keep_replay_;\n"
+    "    const bool qsa_prefill_phase = in_read_ && !graph_cap && !in_step_;\n"
     "    const bool use_qsa_select = use_qsa_sel &&\n"
     "        (!basinkv_qsa_prefill_only_on() || qsa_prefill_phase);\n"
 )
