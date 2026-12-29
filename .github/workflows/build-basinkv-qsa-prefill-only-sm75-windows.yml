@@ -2,6 +2,10 @@ name: Build DP4A + QSA 2+3 + BasinKV + Prefill-only BasinKV-QSA SM75 Windows eng
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/build-basinkv-qsa-prefill-only-sm75-windows.yml'
+      - 'patches/basinkv-qsa-prefill-only.py'
   push:
     paths:
       - '.github/workflows/build-dp4a-windows.yml'
