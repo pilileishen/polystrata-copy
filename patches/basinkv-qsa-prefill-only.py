@@ -57,6 +57,14 @@ replace_once(
     "CUDA Graph eligibility",
 )
 
+replace_once(
+    "polystrata/engine/src/poly/qwen4.cpp",
+    "        cfg.summary_first_layer = (cfg.external_scores && n_basin_qsa > 0 && basin_qsa_prefix) ? n_basin_qsa : 0;\n",
+    "        // Full QSA mode can omit Quest summaries; Prefill-only must retain them for Decode's Quest lookahead.\n"
+    "        cfg.summary_first_layer = (!opt_.basinkv_qsa_prefill_only && cfg.external_scores && n_basin_qsa > 0 && basin_qsa_prefix) ? n_basin_qsa : 0;\n",
+    "Quest summaries retained for Decode",
+)
+
 # 3) Allocate the existing 8-probe sparse-Prefill scratch on CUDA too, not only behind the Metal env flag.
 p = Path("polystrata/engine/src/poly/qwen4.cpp")
 source = p.read_text(encoding="utf-8-sig")
