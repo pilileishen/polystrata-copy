@@ -278,6 +278,7 @@ jobs:
           Write-Host "The engine returns exit code $helpExitCode for --help; this is not a build failure."
           # GitHub's pwsh runner propagates the last native process exit code when the script ends.
           # Reset it because the CLI's --help exit status is not the validation result.
+          $global:LASTEXITCODE = 0
 
       - name: Verify DP4A machine code and stage artifact
         shell: pwsh
