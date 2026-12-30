@@ -16,6 +16,8 @@ on:
       - 'patches/turing-dp4a.patch'
       - '.github/workflows/build-vecv-sm75-windows.yml'
       - '.github/workflows/build-basinkv-qsa-prefill-only-sm75-windows.yml'
+      - '.github/workflows/build-reserve-50mib-dp4a-qsa23-basinkv-qsa-prefill-only-sm75-windows.yml'
+      - 'patches/reserve-to-50mib.py'
 
 permissions:
   contents: read
