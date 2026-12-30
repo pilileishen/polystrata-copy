@@ -120,7 +120,7 @@ jobs:
           if (-not (Test-Path $cuobjdump)) { throw "cuobjdump missing: $cuobjdump" }
           # CUDA 13 Windows packages may place runtime DLLs in bin\\x64 rather than bin.
           $runtimeDirs = @((Join-Path $cudaPath 'bin'), (Join-Path $cudaPath 'bin/x64'))
-          foreach ($dll in @('cudart64_13.dll','cublas64_13.dll')) {
+          foreach ($dll in @('cudart64_13.dll','cublas64_13.dll','cublasLt64_13.dll')) {
             $found = $false
             foreach ($dir in $runtimeDirs) {
               if (Test-Path (Join-Path $dir $dll)) { $found = $true; break }
@@ -343,7 +343,8 @@ jobs:
           Copy-Item $exe.FullName (Join-Path $out 'strata-poly.exe')
           Copy-Item (Join-Path $env:RUNNER_TEMP 'turing-dp4a-applied.patch') (Join-Path $out 'turing-dp4a.patch')
 
-          # Copy CUDA runtime DLLs directly referenced by the engine.
+          # Copy CUDA runtime DLLs directly referenced by the engine, plus
+          # cuBLASLt which is an indirect dependency of cublas64_13.dll.
           $vswhere = Join-Path 'C:\Program Files (x86)' 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           if ($LASTEXITCODE -ne 0 -or -not $vsPath) { throw 'Could not locate Visual Studio 2022.' }
@@ -360,6 +361,20 @@ jobs:
               if ($candidate) { Copy-Item $candidate (Join-Path $out $name) -Force }
             }
           }
+
+          # cuBLAS 13.11 dynamically imports cuBLASLt. The latter is not a
+          # direct import of strata-poly.exe, so dumpbin /dependents alone misses it.
+          $cublas = Join-Path $env:CUDA_PATH 'bin/x64/cublas64_13.dll'
+          $cublasLt = Join-Path $env:CUDA_PATH 'bin/x64/cublasLt64_13.dll'
+          if (-not (Test-Path $cublas)) { $cublas = Join-Path $env:CUDA_PATH 'bin/cublas64_13.dll' }
+          if (-not (Test-Path $cublasLt)) { $cublasLt = Join-Path $env:CUDA_PATH 'bin/cublasLt64_13.dll' }
+          if (-not (Test-Path $cublas) -or -not (Test-Path $cublasLt)) { throw 'CUDA cuBLAS/cuBLASLt runtime pair is incomplete.' }
+          $v1 = (Get-Item $cublas).VersionInfo.FileVersion
+          $v2 = (Get-Item $cublasLt).VersionInfo.FileVersion
+          if ($v1 -ne $v2) { throw "cuBLAS version mismatch: cublas=$v1; cublasLt=$v2" }
+          Copy-Item $cublas (Join-Path $out 'cublas64_13.dll') -Force
+          Copy-Item $cublasLt (Join-Path $out 'cublasLt64_13.dll') -Force
+          Write-Host "Packaged matching cuBLAS pair: $v1"
 
           @"
           PolyStrata DP4A + QSA optimizations 2+3 + BasinKV + Prefill-only BasinKV-QSA + 50 MiB explicit reserve experiment
