@@ -1,0 +1,383 @@
+name: Build DP4A + QSA 2+3 + BasinKV + Prefill-only BasinKV-QSA + 50 MiB reserve SM75 Windows engine
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/build-basinkv-qsa-prefill-only-sm75-windows.yml'
+      - 'patches/basinkv-qsa-prefill-only.py'
+      - 'patches/reserve-to-50mib.py'
+  push:
+    paths:
+      - '.github/workflows/build-dp4a-windows.yml'
+      - 'patches/turing-dp4a.patch'
+      - '.github/workflows/build-vecv-sm75-windows.yml'
+      - '.github/workflows/build-basinkv-qsa-prefill-only-sm75-windows.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dp4a-2plus3-basinkv-qsa-prefill-only-reserve50-sm75-windows-build
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 90
+    steps:
+      - name: Checkout experiment recipe
+        uses: actions/checkout@v4
+        with:
+          path: experiment
+
+      - name: Checkout pinned PolyStrata release source
+        uses: actions/checkout@v4
+        with:
+          repository: simplexai-labs/PolyStrata
+          ref: 1d358f5cc985e559ff9ec0517c23836cb659e4a5
+          path: polystrata
+          fetch-depth: 1
+
+      - name: Verify pinned upstream contains native BasinKV
+        shell: pwsh
+        run: |
+          $script = @'
+          from pathlib import Path
+          root = Path("polystrata")
+          checks = {
+              "BasinKV header": ("engine/src/poly/basinkv.hpp", ["class BasinKvPool", "struct BasinKvConfig"]),
+              "BasinKV CUDA implementation": ("engine/src/poly/basinkv.cu", ["BasinKvPool::init", "cudaStreamCreateWithFlags"]),
+              "Qwen4 BasinKV integration": ("engine/src/poly/qwen4.cpp", ["BasinKvPool", "basinkv_on()", "attn_basinkv_qsa_prefill"]),
+              "Qwen4 BasinKV declarations": ("engine/src/poly/qwen4.hpp", ['#include "basinkv.hpp"', "attn_basinkv_qsa_prefill"]),
+              "CLI BasinKV options": ("engine/src/poly/main.cpp", ["--basinkv", "--basinkv-qsa", "--basinkv-kv-quant"]),
+              "CMake BasinKV CUDA inclusion": ("engine/cmake/strata_poly.cmake", ["src/poly/basinkv.cu"]),
+          }
+          failures = []
+          for label, (rel, needles) in checks.items():
+              p = root / rel
+              if not p.is_file():
+                  failures.append(f"{label}: missing {rel}")
+                  continue
+              content = p.read_text(encoding="utf-8-sig")
+              missing = [needle for needle in needles if needle not in content]
+              if missing: failures.append(f"{label}: missing markers {missing}")
+              else: print(f"PASS: {label} ({rel})")
+          if failures: raise SystemExit("\n".join(failures))
+          print("Verified native upstream BasinKV implementation and QSA prefill entry point.")
+          '@
+          $scriptPath = Join-Path $env:RUNNER_TEMP 'verify-basinkv-upstream.py'
+          Set-Content -Path $scriptPath -Value $script -Encoding utf8
+          python $scriptPath
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned upstream BasinKV verification failed.' }
+
+      - name: Checkout VEC_V reference implementation
+        uses: actions/checkout@v4
+        with:
+          repository: tyoung515-svg/InsanelyBiasedRusty_Strata
+          ref: d0d6d1bd57e2fcbf0b92c0ef0d1c5899a8c8ec47
+          path: vecv-reference
+
+      - name: Install CUDA Toolkit 13.0
+        id: cuda-toolkit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '13.0.0'
+          $short = '13.0'
+          $installer = Join-Path $env:RUNNER_TEMP "cuda-${version}-windows-network.exe"
+          $url = "https://developer.download.nvidia.com/compute/cuda/$version/network_installers/cuda_${version}_windows_network.exe"
+
+          Write-Host "Downloading the small NVIDIA CUDA $version network installer..."
+          Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
+          if (-not (Test-Path $installer)) { throw 'CUDA network installer download failed.' }
+          Write-Host ("Installer size: {0:N1} MB" -f ((Get-Item $installer).Length / 1MB))
+
+          # Run the NVIDIA installer directly. The cuda-toolkit GitHub Action wrapper
+          # exits with 0xE0E00019 on hosted Windows runners; direct Start-Process
+          # invocation is the documented community workaround for that wrapper failure.
+          $packages = "nvcc_$short crt_$short nvvm_$short visual_studio_integration_$short cudart_$short cublas_$short cublas_dev_$short cuobjdump_$short nvdisasm_$short"
+          $proc = Start-Process -FilePath $installer -ArgumentList "-s $packages" -Wait -PassThru -NoNewWindow
+          Write-Host "NVIDIA CUDA installer exit code: $($proc.ExitCode)"
+          if ($proc.ExitCode -ne 0) {
+            Write-Host 'Recent NVIDIA installer logs:'
+            Get-ChildItem $env:TEMP -Recurse -File -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -match 'cuda|nvidia' -and $_.LastWriteTime -gt (Get-Date).AddMinutes(-20) } |
+              Sort-Object LastWriteTime -Descending | Select-Object -First 12 FullName,Length,LastWriteTime |
+              Format-Table -AutoSize | Out-String | Write-Host
+            throw "NVIDIA CUDA $version installation failed with exit code $($proc.ExitCode)."
+          }
+
+          $cudaPath = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v$short"
+          $nvcc = Join-Path $cudaPath 'bin/nvcc.exe'
+          $cuobjdump = Join-Path $cudaPath 'bin/cuobjdump.exe'
+          if (-not (Test-Path $nvcc)) { throw "CUDA compiler missing: $nvcc" }
+          if (-not (Test-Path $cuobjdump)) { throw "cuobjdump missing: $cuobjdump" }
+          # CUDA 13 Windows packages may place runtime DLLs in bin\\x64 rather than bin.
+          $runtimeDirs = @((Join-Path $cudaPath 'bin'), (Join-Path $cudaPath 'bin/x64'))
+          foreach ($dll in @('cudart64_13.dll','cublas64_13.dll')) {
+            $found = $false
+            foreach ($dir in $runtimeDirs) {
+              if (Test-Path (Join-Path $dir $dll)) { $found = $true; break }
+            }
+            if (-not $found) { throw "CUDA runtime DLL missing from bin or bin/x64: $dll" }
+          }
+          "CUDA_PATH=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CUDA_PATH_V13_0=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CudaToolkitDir=$cudaPath\" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          foreach ($dir in $runtimeDirs) { $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
+          Write-Host "CUDA_PATH=$cudaPath"
+          & $nvcc --version
+          if ($LASTEXITCODE -ne 0) { throw 'nvcc validation failed.' }
+
+      - name: Apply and verify GTX 16-series DP4A patch
+        shell: pwsh
+        run: |
+          $mmq = 'polystrata/engine/third_party/strata-llama/ggml/src/ggml-cuda/mmq.cuh'
+          $lines = [System.Collections.Generic.List[string]]::new()
+          (Get-Content -Path $mmq).ForEach({ $lines.Add($_) })
+
+          $include = '#include "common.cuh"'
+          $includeMatches = @($lines | Where-Object { $_ -ceq $include }).Count
+          if ($includeMatches -ne 1) { throw "Expected one common.cuh include, found $includeMatches." }
+          $includeIndex = $lines.IndexOf($include)
+          $lines.InsertRange($includeIndex + 1, [string[]]@(
+            '// LOCAL EXPERIMENT (#340, GTX 1660 Ti / TU116, sm_75, no tensor cores): compile the MMQ kernels dp4a path',
+            '// instead of the emulated IMMA one. RTX 20-series is also sm_75 and has tensor cores; do not use there.',
+            '// The host side agrees in use_mma_data_layout(const int cc) below.',
+            '#undef TURING_MMA_AVAILABLE'
+          ))
+
+          $oldGate = '        if (amd_mfma_available(cc) || amd_wmma_available(cc) || turing_mma_available(cc)) {'
+          $gateMatches = @($lines | Where-Object { $_ -ceq $oldGate }).Count
+          if ($gateMatches -ne 1) { throw "Expected one Turing MMA host gate, found $gateMatches." }
+          $gateIndex = $lines.IndexOf($oldGate)
+          $lines[$gateIndex] = '        // LOCAL EXPERIMENT (#340): NVIDIA uses DP4A in this build; AMD gates remain unchanged.'
+          $lines.Insert($gateIndex + 1, '        if (amd_mfma_available(cc) || amd_wmma_available(cc)) {')
+
+          Set-Content -Path $mmq -Value $lines -Encoding utf8NoBOM
+          git -C polystrata diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Patched source has whitespace errors.' }
+          $generatedPatch = Join-Path $env:RUNNER_TEMP 'turing-dp4a-applied.patch'
+          git -C polystrata diff --output=$generatedPatch -- engine/third_party/strata-llama/ggml/src/ggml-cuda/mmq.cuh
+          if ($LASTEXITCODE -ne 0 -or -not (Test-Path $generatedPatch)) { throw 'Could not generate the applied DP4A diff.' }
+          Write-Host "Applied DP4A source patch:"
+          Get-Content $generatedPatch
+
+      - name: Apply author QSA layout + VEC_V (2+3)
+        shell: pwsh
+        run: |
+          $script = @'
+          from pathlib import Path
+          import re
+
+          def function_end(text, marker):
+              start = text.index(marker)
+              brace = text.index("{", start)
+              depth = 0
+              state = "code"
+              quote = None
+              i = brace
+              while i < len(text):
+                  ch = text[i]
+                  nxt = text[i + 1] if i + 1 < len(text) else ""
+                  if state == "code":
+                      if ch == "/" and nxt == "/":
+                          state = "line"; i += 2; continue
+                      if ch == "/" and nxt == "*":
+                          state = "block"; i += 2; continue
+                      if ch in ("'", '"'):
+                          quote = ch; state = "string"; i += 1; continue
+                      if ch == "{": depth += 1
+                      elif ch == "}":
+                          depth -= 1
+                          if depth == 0: return start, i + 1
+                  elif state == "line":
+                      if ch == "\n": state = "code"
+                  elif state == "block":
+                      if ch == "*" and nxt == "/":
+                          state = "code"; i += 2; continue
+                  elif state == "string":
+                      if ch == "\\": i += 2; continue
+                      if ch == quote: state = "code"
+                  i += 1
+              raise RuntimeError("Unbalanced braces while extracting kernel: " + marker)
+
+          target = Path("polystrata/engine/src/poly/qwen4.cu")
+          reference = Path("vecv-reference/src/poly/qwen4_fused.cu")
+          src = target.read_text(encoding="utf-8-sig")
+          ref = reference.read_text(encoding="utf-8-sig")
+          old_marker = "template <bool IS_Q8, int G_MAX, bool G8 = false>"
+          new_marker = "template <bool IS_Q8, int G_MAX, bool G8 = false, bool VEC_V = false>"
+          old_start, old_end = function_end(src, old_marker)
+          new_start, new_end = function_end(ref, new_marker)
+          kernel = ref[new_start:new_end]
+          if "__launch_bounds__(256, 2)" not in kernel or "if constexpr (VEC_V)" not in kernel:
+              raise RuntimeError("Reference kernel does not contain expected VEC_V implementation.")
+          src = src[:old_start] + kernel + src[old_end:]
+
+          # Locate the Q8/G8 dispatch by syntax, independent of indentation.
+          pattern = re.compile(
+              r"(?m)^([ \t]*)if \(is_q8\)\r?\n"
+              r"([ \t]*)q4_qsa_attend_batch_kernel<true,\s*8,\s*true><<<blocks,\s*256,\s*0,\s*cs\(stream\)>>>\("
+          )
+          def install_vecv_dispatch(match):
+              indent, callindent = match.group(1), match.group(2)
+              launch = "<<<blocks, 256, 0, cs(stream)>>>("
+              return (
+                  f"{indent}if (is_q8 && dim == 256)\n"
+                  f"{callindent}q4_qsa_attend_batch_kernel<true, 8, true, true>{launch}\n"
+                  f"{callindent}    q, nullptr, nullptr, kq8, vq8, sel_ids, sel_cap, sel_count,\n"
+                  f"{callindent}    out, dim, n_head, n_kv, scale, ring);\n"
+                  f"{indent}else if (is_q8)\n"
+                  f"{callindent}q4_qsa_attend_batch_kernel<true, 8, true>{launch}"
+              )
+          src, dispatch_count = pattern.subn(install_vecv_dispatch, src, count=1)
+          if dispatch_count != 1:
+              raise RuntimeError(
+                  "Could not uniquely locate Q8/G8 dispatch site; found %d candidates." % dispatch_count
+              )
+          if "q4_qsa_attend_batch_kernel<true, 8, true, true>" not in src:
+              raise RuntimeError("VEC_V dispatch was not installed.")
+          target.write_text(src, encoding="utf-8")
+          print("Installed author's complete QSA Batch kernel (layout optimization #2 + VEC_V optimization #3) from pinned third-party commit.")
+          print("Dispatch condition: Q8 KV + G8 + dim == 256.")
+          '@
+          $scriptPath = Join-Path $env:RUNNER_TEMP 'apply-vecv.py'
+          Set-Content -Path $scriptPath -Value $script -Encoding utf8
+          python $scriptPath
+          if ($LASTEXITCODE -ne 0) { throw 'VEC_V source integration failed.' }
+          git -C polystrata diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'VEC_V source patch has whitespace errors.' }
+          git -C polystrata diff --stat
+          git -C polystrata diff -- engine/src/poly/qwen4.cu | Select-Object -First 180
+
+      - name: Port CUDA BasinKV-QSA Prefill-only mode
+        shell: pwsh
+        run: |
+          python experiment/patches/basinkv-qsa-prefill-only.py
+          if ($LASTEXITCODE -ne 0) { throw 'Prefill-only BasinKV-QSA source port failed.' }
+          git -C polystrata diff --check
+          if ($LASTEXITCODE -ne 0) { throw 'Prefill-only BasinKV-QSA patch has whitespace errors.' }
+          git -C polystrata diff --stat
+          git -C polystrata diff -- engine/src/poly/qwen4.cpp engine/src/poly/qwen4.hpp engine/src/poly/engine.hpp engine/src/poly/main.cpp | Select-Object -First 260
+
+      - name: Lower explicit VRAM reserve floor to 50 MiB
+        shell: pwsh
+        run: |
+          python experiment/patches/reserve-to-50mib.py
+          if ($LASTEXITCODE -ne 0) { throw '50 MiB VRAM reserve source patch failed.' }
+          git -C polystrata diff --check
+          if ($LASTEXITCODE -ne 0) { throw '50 MiB reserve patch has whitespace errors.' }
+          git -C polystrata diff -- engine/src/poly/engine.cpp engine/src/poly/main.cpp
+
+      - name: Configure SM75 MMQ build
+        shell: pwsh
+        run: |
+          $ggml = (Resolve-Path 'polystrata/engine/third_party/strata-llama').Path
+          cmake -S polystrata/engine -B build -G "Visual Studio 17 2022" -A x64 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_ARCHITECTURES=75 -DSTRATA_ENABLE_CUDA=ON -DSTRATA_BUILD_TESTS=OFF -DSTRATA_POLY_MMQ=ON "-DSTRATA_GGML_DIR=$ggml" -DSTRATA_PORTABLE=OFF -DCMAKE_CUDA_FLAGS=-Xptxas=-v
+          if ($LASTEXITCODE -ne 0) { throw 'CMake configure failed.' }
+
+      - name: Build strata-poly
+        shell: pwsh
+        run: |
+          cmake --build build --config Release --target strata-poly --parallel 2
+          if ($LASTEXITCODE -ne 0) { throw 'strata-poly build failed.' }
+
+      - name: Verify compiled BasinKV-QSA Prefill-only CLI
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build -Filter 'strata-poly.exe' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'strata-poly.exe was not produced.' }
+          $help = (& $exe.FullName --help 2>&1 | Out-String)
+          if ($help -notmatch '--basinkv-qsa-prefill-only') { throw 'Compiled CLI does not expose --basinkv-qsa-prefill-only.' }
+          if ($help -notmatch '--basinkv-qsa' -or $help -notmatch '--basinkv-kv-quant') { throw 'Compiled CLI is missing BasinKV-QSA or quantization options.' }
+          Write-Host 'PASS: compiled CLI exposes Prefill-only BasinKV-QSA and ordinary BasinKV options.'
+          $global:LASTEXITCODE = 0
+
+      - name: Verify DP4A machine code and stage artifact
+        shell: pwsh
+        run: |
+          $exe = Get-ChildItem -Path build -Filter 'strata-poly.exe' -Recurse | Select-Object -First 1
+          if (-not $exe) { throw 'strata-poly.exe was not produced.' }
+
+          $cuobjdump = Join-Path $env:CUDA_PATH 'bin/cuobjdump.exe'
+          if (-not (Test-Path $cuobjdump)) { throw "cuobjdump not found: $cuobjdump" }
+          $sassPath = Join-Path $env:RUNNER_TEMP 'strata-poly.sass.txt'
+          $sassErrPath = Join-Path $env:RUNNER_TEMP 'cuobjdump.stderr.txt'
+
+          # Do not capture the enormous SASS dump in a PowerShell array/string.
+          # Redirect native stdout/stderr straight to disk, then scan it line by line.
+          & $cuobjdump --dump-sass $exe.FullName 1> $sassPath 2> $sassErrPath
+          $cuobjdumpExit = $LASTEXITCODE
+          if ($cuobjdumpExit -ne 0) {
+            Write-Host "cuobjdump exit code: $cuobjdumpExit"
+            if (Test-Path $sassErrPath) { Get-Content $sassErrPath -Tail 80 | ForEach-Object { Write-Host $_ } }
+            throw 'cuobjdump failed to inspect the built executable.'
+          }
+
+          $sassBytes = (Get-Item $sassPath).Length
+          Write-Host ("SASS dump size: {0:N1} MiB" -f ($sassBytes / 1MB))
+          [long]$dp4a = 0
+          [long]$imma = 0
+          $reader = [System.IO.StreamReader]::new($sassPath)
+          try {
+            while ($null -ne ($line = $reader.ReadLine())) {
+              if ($line.Contains('IDP.4A.S8.S8')) { $dp4a++ }
+              if ($line.Contains('IMMA.8816.S8.S8')) { $imma++ }
+            }
+          }
+          finally {
+            $reader.Dispose()
+          }
+          Write-Host "SASS instruction counts (whole binary): DP4A=$dp4a IMMA=$imma"
+          if ($dp4a -le 0) { throw 'No DP4A instruction found in the built executable.' }
+
+          $out = Join-Path $env:GITHUB_WORKSPACE 'artifact'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item $exe.FullName (Join-Path $out 'strata-poly.exe')
+          Copy-Item (Join-Path $env:RUNNER_TEMP 'turing-dp4a-applied.patch') (Join-Path $out 'turing-dp4a.patch')
+
+          # Copy CUDA runtime DLLs directly referenced by the engine.
+          $vswhere = Join-Path 'C:\Program Files (x86)' 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vsPath = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if ($LASTEXITCODE -ne 0 -or -not $vsPath) { throw 'Could not locate Visual Studio 2022.' }
+          $msvcRoot = Join-Path $vsPath 'VC/Tools/MSVC'
+          $msvc = Get-ChildItem $msvcRoot -Directory | Sort-Object Name -Descending | Select-Object -First 1
+          $dumpbin = Join-Path $msvc.FullName 'bin/Hostx64/x64/dumpbin.exe'
+          if (-not (Test-Path $dumpbin)) { throw 'MSVC dumpbin.exe not found.' }
+          $deps = & $dumpbin /nologo /dependents $exe.FullName
+          foreach ($line in $deps) {
+            if ($line -match '^\s+([A-Za-z0-9_.-]+\.dll)\s*$') {
+              $name = $Matches[1]
+              $candidate = @((Join-Path $env:CUDA_PATH "bin\$name"), (Join-Path $env:CUDA_PATH "bin\x64\$name")) |
+                Where-Object { Test-Path $_ } | Select-Object -First 1
+              if ($candidate) { Copy-Item $candidate (Join-Path $out $name) -Force }
+            }
+          }
+
+          @"
+          PolyStrata DP4A + QSA optimizations 2+3 + BasinKV + Prefill-only BasinKV-QSA + 50 MiB explicit reserve experiment
+          Upstream source: simplexai-labs/PolyStrata
+          Upstream commit: 1d358f5cc985e559ff9ec0517c23836cb659e4a5 (v0.2.20-poly.18)
+          Target: Windows x64, CUDA 13.0, SM75 (GTX 16-series without Tensor Cores)
+          Build: Release; STRATA_ENABLE_CUDA=ON; STRATA_POLY_MMQ=ON; STRATA_BUILD_TESTS=OFF
+          Patches: explicit VRAM reserve floor 256 -> 50 MiB (automatic/default reserve unchanged); DP4A SM75; complete author QSA Batch kernel (optimization #2 layout + optimization #3 VEC_V) from tyoung515-svg/InsanelyBiasedRusty_Strata@d0d6d1bd57e2fcbf0b92c0ef0d1c5899a8c8ec47; CUDA BasinKV-QSA Prefill-only source port
+          BasinKV: native pinned upstream implementation; Host INT8 default, GPU Hot FP16 default.
+          BasinKV-QSA: QSA indexer selects historical KV blocks during Prefill only; Decode uses ordinary Quest lookahead and remains CUDA-Graph eligible.
+          QSA dispatch: author's full QSA Batch kernel replaces the official Batch kernel (optimization #2 layout); Q8 KV, G8=8, dim=256 enables VEC_V (optimization #3); other shapes use the imported kernel with VEC_V disabled.
+          Kernel launch bounds: __launch_bounds__(256, 2)
+          CUDA ptxas verbose resource reporting enabled.
+          Whole-binary SASS counts: IDP.4A.S8.S8=$dp4a; IMMA.8816.S8.S8=$imma
+          Note: IMMA may remain in unrelated kernels; the count above is not restricted to MMQ kernels.
+          This executable is intended for the GTX 1660 Ti / TU116 no-Tensor-Core target.
+          Do not use this build as a general SM75 binary for RTX 20-series GPUs.
+          "@ | Set-Content -Path (Join-Path $out 'BUILD_INFO.txt') -Encoding utf8
+
+      - name: Upload engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: strata-poly-dp4a-qsa2+3-basinkv-qsa-prefill-only-reserve50mib-sm75-windows-cuda13
+          path: artifact/*
+          if-no-files-found: error
+          retention-days: 7
