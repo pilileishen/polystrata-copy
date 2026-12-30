@@ -6,6 +6,8 @@ on:
     paths:
       - '.github/workflows/build-basinkv-qsa-prefill-only-sm75-windows.yml'
       - '.github/workflows/build-reserve-50mib-dp4a-qsa23-basinkv-qsa-prefill-only-sm75-windows.yml'
+      - 'patches/reserve-to-50mib.py'
+      - '.github/workflows/build-reserve-50mib-dp4a-qsa23-basinkv-qsa-prefill-only-sm75-windows.yml'
       - 'patches/basinkv-qsa-prefill-only.py'
       - 'patches/reserve-to-50mib.py'
   push:
