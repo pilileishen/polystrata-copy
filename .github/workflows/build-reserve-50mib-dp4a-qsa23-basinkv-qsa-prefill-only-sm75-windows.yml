@@ -88,8 +88,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = '13.0.0'
-          $short = '13.0'
+          $version = '13.5.1'
+          $short = '13.5'
           $installer = Join-Path $env:RUNNER_TEMP "cuda-${version}-windows-network.exe"
           $url = "https://developer.download.nvidia.com/compute/cuda/$version/network_installers/cuda_${version}_windows_network.exe"
 
@@ -128,7 +128,7 @@ jobs:
             if (-not $found) { throw "CUDA runtime DLL missing from bin or bin/x64: $dll" }
           }
           "CUDA_PATH=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "CUDA_PATH_V13_0=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "CUDA_PATH_V13_5=$cudaPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CudaToolkitDir=$cudaPath\" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           foreach ($dir in $runtimeDirs) { $dir | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8 }
           Write-Host "CUDA_PATH=$cudaPath"
