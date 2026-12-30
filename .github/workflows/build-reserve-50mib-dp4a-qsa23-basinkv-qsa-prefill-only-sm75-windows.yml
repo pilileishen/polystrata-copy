@@ -83,19 +83,19 @@ jobs:
           ref: d0d6d1bd57e2fcbf0b92c0ef0d1c5899a8c8ec47
           path: vecv-reference
 
-      - name: Install CUDA Toolkit 13.0
+      - name: Install CUDA Toolkit 13.5.1
         id: cuda-toolkit
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $version = '13.5.1'
           $short = '13.5'
-          $installer = Join-Path $env:RUNNER_TEMP "cuda-${version}-windows-network.exe"
-          $url = "https://developer.download.nvidia.com/compute/cuda/$version/network_installers/cuda_${version}_windows_network.exe"
+          $installer = Join-Path $env:RUNNER_TEMP "cuda_${version}_windows_x86_64.exe"
+          $url = "https://developer.download.nvidia.com/compute/cuda/$version/local_installers/cuda_${version}_windows_x86_64.exe"
 
-          Write-Host "Downloading the small NVIDIA CUDA $version network installer..."
+          Write-Host "Downloading the NVIDIA CUDA $version full Windows installer..."
           Invoke-WebRequest -Uri $url -OutFile $installer -UseBasicParsing
-          if (-not (Test-Path $installer)) { throw 'CUDA network installer download failed.' }
+          if (-not (Test-Path $installer)) { throw 'CUDA full installer download failed.' }
           Write-Host ("Installer size: {0:N1} MB" -f ((Get-Item $installer).Length / 1MB))
 
           # Run the NVIDIA installer directly. The cuda-toolkit GitHub Action wrapper
@@ -365,7 +365,7 @@ jobs:
           PolyStrata DP4A + QSA optimizations 2+3 + BasinKV + Prefill-only BasinKV-QSA + 50 MiB explicit reserve experiment
           Upstream source: simplexai-labs/PolyStrata
           Upstream commit: 1d358f5cc985e559ff9ec0517c23836cb659e4a5 (v0.2.20-poly.18)
-          Target: Windows x64, CUDA 13.0, SM75 (GTX 16-series without Tensor Cores)
+          Target: Windows x64, CUDA 13.5.1, SM75 (GTX 16-series without Tensor Cores)
           Build: Release; STRATA_ENABLE_CUDA=ON; STRATA_POLY_MMQ=ON; STRATA_BUILD_TESTS=OFF
           Patches: explicit VRAM reserve floor 256 -> 50 MiB (automatic/default reserve unchanged); DP4A SM75; complete author QSA Batch kernel (optimization #2 layout + optimization #3 VEC_V) from tyoung515-svg/InsanelyBiasedRusty_Strata@d0d6d1bd57e2fcbf0b92c0ef0d1c5899a8c8ec47; CUDA BasinKV-QSA Prefill-only source port
           BasinKV: native pinned upstream implementation; Host INT8 default, GPU Hot FP16 default.
